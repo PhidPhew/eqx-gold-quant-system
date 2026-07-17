@@ -47,6 +47,21 @@ class QuantStraddleAnalyzer:
             return fallback
 
     # ─────────────────────────────────────────────
+    @staticmethod
+    def straddle_pop(S, upper_be, lower_be, iv, T, r):
+        """Risk-neutral probability of profit for a long straddle:
+        P(S_T > upper_be) + P(S_T < lower_be) (non-overlapping tails).
+        P(S_T > upper_be) = N(d_up); P(S_T < lower_be) = N(-d_down) = 1 - N(d_down).
+        """
+        d_up = (np.log(S/upper_be)+(r-0.5*iv**2)*T)/(iv*np.sqrt(T))
+        prob_up = norm.cdf(d_up)
+
+        d_down = (np.log(S/lower_be)+(r-0.5*iv**2)*T)/(iv*np.sqrt(T))
+        prob_down = 1 - norm.cdf(d_down)
+
+        return min(prob_up + prob_down, 1.0)
+
+    # ─────────────────────────────────────────────
     def get_market_data(self):
 
         hist = self.stk.history(period="1y")
@@ -126,15 +141,7 @@ class QuantStraddleAnalyzer:
         upper_be = atm_strike + total_debit
         lower_be = atm_strike - total_debit
 
-        # Proper risk-neutral probability (non-overlapping)
-        # P(S_T > upper_be) = N(d_up); P(S_T < lower_be) = N(-d_down) = 1 - N(d_down).
-        d_up = (np.log(S/upper_be)+(self.r-0.5*iv**2)*T)/(iv*np.sqrt(T))
-        prob_up = norm.cdf(d_up)
-
-        d_down = (np.log(S/lower_be)+(self.r-0.5*iv**2)*T)/(iv*np.sqrt(T))
-        prob_down = 1 - norm.cdf(d_down)
-
-        pop_total = min(prob_up + prob_down, 1.0)
+        pop_total = self.straddle_pop(S, upper_be, lower_be, iv, T, self.r)
 
         # ─────────────────────────────
         print("\n"+"═"*60)
@@ -143,9 +150,17 @@ class QuantStraddleAnalyzer:
         print("Strategy: LONG STRADDLE")
         print("═"*60)
 
+        # Est. max profit: a long straddle has no fixed max profit (unlike a
+        # spread), so approximate it as the payoff if the stock reaches the
+        # realized-vol move target above -- the same move the vol-edge check
+        # below is already betting on. max_loss is the debit paid, as above.
+        target_move_dollars = realized_move_pct * S
+        max_profit = max(target_move_dollars - total_debit, 0) * 100
+
         print(f"\n📌 ATM Strike: {atm_strike} ({exp} | {dte} DTE)")
         print(f"Total Debit: ${total_debit:.2f}")
         print(f"Max Loss: ${max_loss:.0f}")
+        print(f"Est. Max Profit (at realized-vol target): ${max_profit:.0f}")
         print(f"Breakeven: {lower_be:.2f} / {upper_be:.2f}")
         print(f"Market Expected Move: ±{expected_move_pct:.1%}")
         print(f"Realized Move Est.: ±{realized_move_pct:.1%}")
@@ -158,8 +173,11 @@ class QuantStraddleAnalyzer:
             print("═"*60)
             return
 
-        # Kelly
-        edge = pop_total - (1-pop_total)
+        # Kelly fraction is f* = p - q/b (b = max_profit / max_loss payoff
+        # ratio), not p - q, which silently assumes an even-money (b=1) bet.
+        # Same bug class and same fix as new_better_vs.py's Kelly line.
+        b = max_profit/max_loss if max_loss > 0 else 0
+        edge = pop_total - (1-pop_total)/b if b > 0 else 0
         kelly = max(min(edge,0.15),0)
 
         print(f"Suggested Position Size: {kelly:.1%} of capital")
