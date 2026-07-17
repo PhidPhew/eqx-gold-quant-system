@@ -124,32 +124,66 @@ class QuantSpreadAnalyzer:
             shorts = chain[(chain["delta"]>=0.30)&(chain["delta"]<=0.50)]
             longs = chain[(chain["delta"]>=0.10)&(chain["delta"]<=0.25)]
 
-        for _,l in longs.iterrows():
+        if strategy=="BULL":
+            # Debit spread: pay net premium, long strike < short strike.
+            for _,l in longs.iterrows():
+                for _,s in shorts.iterrows():
+
+                    if s["strike"]<=l["strike"]: continue
+
+                    debit = l["mid"]-s["mid"]
+                    width = s["strike"]-l["strike"]
+
+                    if debit<=0 or debit>=width: continue
+
+                    max_profit = (width-debit)*100
+                    max_loss = debit*100
+
+                    # Risk-neutral POP: prob price ends above the long strike.
+                    d2 = (np.log(S/l["strike"])+(self.r-0.5*l["iv"]**2)*T)/(l["iv"]*np.sqrt(T))
+                    pop = norm.cdf(d2)
+
+                    theta_eff = abs(s["theta"]-l["theta"])
+                    sharpe_like = (max_profit/max_loss)*pop
+
+                    score = sharpe_like + theta_eff*0.001 - abs(iv_rank)
+
+                    if score>best_score:
+                        best_score=score
+                        best_trade=(exp,dte,l["strike"],s["strike"],
+                                    debit,max_profit,max_loss,pop)
+        else:
+            # BEAR CALL SPREAD is a credit spread: SELL the lower (near-money,
+            # higher-delta) strike, BUY the higher (further-OTM, lower-delta)
+            # strike as protection. Premium is received up front, not paid —
+            # this must not reuse the BULL debit-spread math above.
             for _,s in shorts.iterrows():
+                for _,l in longs.iterrows():
 
-                if s["strike"]<=l["strike"]: continue
+                    if l["strike"]<=s["strike"]: continue
 
-                debit = l["mid"]-s["mid"]
-                width = s["strike"]-l["strike"]
+                    credit = s["mid"]-l["mid"]
+                    width = l["strike"]-s["strike"]
 
-                if debit<=0 or debit>=width: continue
+                    if credit<=0 or credit>=width: continue
 
-                max_profit = (width-debit)*100
-                max_loss = debit*100
+                    max_profit = credit*100
+                    max_loss = (width-credit)*100
 
-                # Risk-neutral POP
-                d2 = (np.log(S/l["strike"])+(self.r-0.5*l["iv"]**2)*T)/(l["iv"]*np.sqrt(T))
-                pop = norm.cdf(d2)
+                    # Risk-neutral POP: prob price stays below the short strike
+                    # (the short leg expires OTM and the credit is kept).
+                    d2 = (np.log(S/s["strike"])+(self.r-0.5*s["iv"]**2)*T)/(s["iv"]*np.sqrt(T))
+                    pop = 1 - norm.cdf(d2)
 
-                theta_eff = abs(s["theta"]-l["theta"])
-                sharpe_like = (max_profit/max_loss)*pop
+                    theta_eff = abs(s["theta"]-l["theta"])
+                    sharpe_like = (max_profit/max_loss)*pop
 
-                score = sharpe_like + theta_eff*0.001 - abs(iv_rank)
+                    score = sharpe_like + theta_eff*0.001 - abs(iv_rank)
 
-                if score>best_score:
-                    best_score=score
-                    best_trade=(exp,dte,l["strike"],s["strike"],
-                                debit,max_profit,max_loss,pop)
+                    if score>best_score:
+                        best_score=score
+                        best_trade=(exp,dte,s["strike"],l["strike"],
+                                    credit,max_profit,max_loss,pop)
 
         print("\n"+"═"*55)
         print(f"{self.ticker} | Price ${S:.2f}")
@@ -161,12 +195,17 @@ class QuantSpreadAnalyzer:
             print("No optimal spread found.")
             return
 
-        exp,dte,ls,ss,debit,mp,ml,pop=best_trade
+        exp,dte,leg1,leg2,net_price,mp,ml,pop=best_trade
 
         print(f"\n📌 Best Spread ({exp} | {dte} DTE)")
-        print(f"BUY  Call {ls}")
-        print(f"SELL Call {ss}")
-        print(f"Debit: ${debit:.2f}")
+        if strategy=="BULL":
+            print(f"BUY  Call {leg1}")
+            print(f"SELL Call {leg2}")
+            print(f"Debit: ${net_price:.2f}")
+        else:
+            print(f"SELL Call {leg1}")
+            print(f"BUY  Call {leg2}")
+            print(f"Credit: ${net_price:.2f}")
         print(f"Max Profit: ${mp:.0f}")
         print(f"Max Loss: ${ml:.0f}")
         print(f"Risk-neutral POP: {pop:.1%}")
